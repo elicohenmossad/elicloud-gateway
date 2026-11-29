@@ -1,0 +1,237 @@
+import os
+import ssl
+import asyncio
+import logging
+
+import aiohttp
+from aiohttp import web
+from aiohttp_socks import ProxyConnector
+from multidict import CIMultiDict
+from yarl import URL
+
+# EliCloud Gateway configuration
+
+ORIGIN_IP = os.getenv("ORIGIN_IP", "100.113.65.104")
+ORIGIN_HOST = os.getenv("ORIGIN_HOST", "elicohen.dynv6.net")
+PUBLIC_HOST = os.getenv(
+    "PUBLIC_HOST", "elicloud-gateway.falixsrv.me"
+)
+
+SOCKS_PROXY = os.getenv(
+    "SOCKS5_PROXY", "socks5://127.0.0.1:1055"
+)
+
+PORT = int(os.getenv("PORT", "8080"))
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[EliCloud] %(levelname)s: %(message)s"
+)
+
+logger = logging.getLogger("elicloud")
+
+TLS_CONTEXT = ssl.create_default_context()
+
+HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+}
+
+FORWARDED_HEADERS = {
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-real-ip",
+}
+
+
+def filter_headers(headers, extra=None):
+    blocked = set(HOP_HEADERS)
+
+    if extra:
+        blocked.update(extra)
+
+    for value in headers.getall("Connection", []):
+        blocked.update(
+            item.strip().lower()
+            for item in value.split(",")
+        )
+
+    return CIMultiDict(
+        (key, value)
+        for key, value in headers.items()
+        if key.lower() not in blocked
+    )
+
+
+async def health(request):
+    return web.json_response({
+        "service": "EliCloud Gateway",
+        "status": "running"
+    })
+
+
+async def reverse_proxy(request):
+
+    if request.host.split(":")[0].lower() != PUBLIC_HOST.lower():
+        return web.Response(
+            status=400,
+            text="Invalid gateway hostname"
+        )
+
+    if request.method == "CONNECT":
+        return web.Response(status=405)
+
+    if request.headers.get("Upgrade"):
+        return web.Response(
+            status=501,
+            text="Protocol upgrade not supported"
+        )
+
+    if not request.raw_path.startswith("/"):
+        return web.Response(status=400)
+
+    target = URL(
+        f"https://{ORIGIN_IP}{request.raw_path}",
+        encoded=True
+    )
+
+    headers = filter_headers(
+        request.headers,
+        FORWARDED_HEADERS | {"host", "content-length"}
+    )
+
+    headers["Host"] = PUBLIC_HOST
+    headers["X-Forwarded-Host"] = PUBLIC_HOST
+    headers["X-Forwarded-Proto"] = "https"
+    headers["X-Forwarded-Port"] = "443"
+
+    body = None
+
+    if request.can_read_body:
+        body = request.content.iter_chunked(65536)
+
+        if request.content_length is not None:
+            headers["Content-Length"] = str(
+                request.content_length
+            )
+
+    response = None
+
+    try:
+        async with request.app["session"].request(
+            method=request.method,
+            url=target,
+            headers=headers,
+            data=body,
+            allow_redirects=False,
+            ssl=TLS_CONTEXT,
+            server_hostname=ORIGIN_HOST
+        ) as upstream:
+
+            response_headers = filter_headers(
+                upstream.headers
+            )
+
+            response = web.StreamResponse(
+                status=upstream.status,
+                headers=response_headers
+            )
+
+            await response.prepare(request)
+
+            async for chunk in upstream.content.iter_chunked(
+                65536
+            ):
+                await response.write(chunk)
+
+            await response.write_eof()
+
+            return response
+
+    except (
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+        OSError
+    ) as error:
+
+        logger.warning(
+            "Upstream connection failed: %s",
+            type(error).__name__
+        )
+
+        if response is not None and response.prepared:
+            if request.transport:
+                request.transport.close()
+            return response
+
+        return web.Response(
+            status=502,
+            text=(
+                "EliCloud Gateway\n"
+                "The Nextcloud server is temporarily "
+                "unreachable.\n"
+            )
+        )
+
+
+async def startup(app):
+
+    connector = ProxyConnector.from_url(
+        SOCKS_PROXY,
+        limit=20,
+        limit_per_host=10
+    )
+
+    timeout = aiohttp.ClientTimeout(
+        total=None,
+        connect=30,
+        sock_connect=30,
+        sock_read=300
+    )
+
+    app["session"] = aiohttp.ClientSession(
+        connector=connector,
+        timeout=timeout,
+        auto_decompress=False,
+        cookie_jar=aiohttp.DummyCookieJar(),
+        trust_env=False
+    )
+
+    logger.info("Reverse proxy initialized")
+    logger.info("Public hostname: %s", PUBLIC_HOST)
+    logger.info("Origin server: %s", ORIGIN_HOST)
+
+
+async def shutdown(app):
+    await app["session"].close()
+
+
+app = web.Application(
+    client_max_size=0
+)
+
+app.on_startup.append(startup)
+app.on_cleanup.append(shutdown)
+
+app.router.add_get("/_gateway/health", health)
+app.router.add_route("*", "/{path:.*}", reverse_proxy)
+
+if __name__ == "__main__":
+    logger.info("Listening on port %s", PORT)
+
+    web.run_app(
+        app,
+        host="0.0.0.0",
+        port=PORT,
+        access_log=None
+    )
