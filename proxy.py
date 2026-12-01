@@ -2,10 +2,12 @@ import os
 import ssl
 import asyncio
 import logging
+import socket
 
 import aiohttp
 from aiohttp import web
-from aiohttp_socks import ProxyConnector
+from aiohttp.client_proto import ResponseHandler
+from python_socks.async_.asyncio import Proxy
 from multidict import CIMultiDict
 from yarl import URL
 
@@ -14,7 +16,7 @@ from yarl import URL
 ORIGIN_IP = os.getenv("ORIGIN_IP", "100.113.65.104")
 ORIGIN_HOST = os.getenv("ORIGIN_HOST", "elicohen.dynv6.net")
 PUBLIC_HOST = os.getenv(
-    "PUBLIC_HOST", "elicloud-gateway.falixsrv.me"
+    "PUBLIC_HOST", "cloud.elicohen.dynv6.net"
 )
 
 SOCKS_PROXY = os.getenv(
@@ -31,6 +33,7 @@ logging.basicConfig(
 logger = logging.getLogger("elicloud")
 
 TLS_CONTEXT = ssl.create_default_context()
+TLS_CONTEXT.minimum_version = ssl.TLSVersion.TLSv1_2
 
 HOP_HEADERS = {
     "connection",
@@ -54,7 +57,71 @@ FORWARDED_HEADERS = {
 }
 
 
+# Secure SOCKS5 connector with explicit TLS hostname
+
+class EliCloudConnector(aiohttp.TCPConnector):
+
+    async def _wrap_create_connection(
+        self,
+        *args,
+        addr_infos,
+        req,
+        timeout,
+        client_error=aiohttp.ClientConnectorError,
+        **kwargs
+    ):
+
+        sock = None
+
+        try:
+            proxy = Proxy.from_url(SOCKS_PROXY)
+
+            sock = await proxy.connect(
+                dest_host=ORIGIN_IP,
+                dest_port=443,
+                timeout=timeout.sock_connect or 30
+            )
+
+            loop = asyncio.get_running_loop()
+
+            transport, protocol = await asyncio.wait_for(
+                loop.create_connection(
+                    self._factory,
+                    sock=sock,
+                    ssl=TLS_CONTEXT,
+                    server_hostname=ORIGIN_HOST,
+                    ssl_handshake_timeout=30
+                ),
+                timeout=35
+            )
+
+            sock = None
+
+            return transport, protocol
+
+        except Exception as error:
+
+            if sock is not None:
+                sock.close()
+
+            logger.error(
+                "Secure origin connection failed: %s: %s",
+                type(error).__name__,
+                str(error)
+            )
+
+            raise aiohttp.ClientConnectionError(
+                str(error)
+            ) from error
+
+        except BaseException:
+            if sock is not None:
+                sock.close()
+            raise
+
+
 def filter_headers(headers, extra=None):
+
     blocked = set(HOP_HEADERS)
 
     if extra:
@@ -74,10 +141,54 @@ def filter_headers(headers, extra=None):
 
 
 async def health(request):
+
     return web.json_response({
         "service": "EliCloud Gateway",
         "status": "running"
     })
+
+
+async def origin_health(request):
+
+    try:
+        async with request.app["session"].get(
+            f"https://{ORIGIN_IP}/status.php",
+            headers={"Host": PUBLIC_HOST},
+            allow_redirects=False
+        ) as upstream:
+
+            result = await upstream.json(
+                content_type=None
+            )
+
+            healthy = (
+                upstream.status == 200
+                and result.get("installed") is True
+                and result.get("maintenance") is False
+                and result.get("needsDbUpgrade") is False
+            )
+
+            return web.json_response({
+                "gateway": "running",
+                "origin": (
+                    "reachable" if healthy else "unhealthy"
+                ),
+                "tls_verified": True,
+                "http_status": upstream.status
+            }, status=200 if healthy else 503)
+
+    except Exception as error:
+
+        logger.warning(
+            "Origin health check failed: %s: %s",
+            type(error).__name__,
+            str(error)
+        )
+
+        return web.json_response({
+            "gateway": "running",
+            "origin": "unreachable"
+        }, status=502)
 
 
 async def reverse_proxy(request):
@@ -118,9 +229,11 @@ async def reverse_proxy(request):
     body = None
 
     if request.can_read_body:
+
         body = request.content.iter_chunked(65536)
 
         if request.content_length is not None:
+
             headers["Content-Length"] = str(
                 request.content_length
             )
@@ -128,6 +241,7 @@ async def reverse_proxy(request):
     response = None
 
     try:
+
         async with request.app["session"].request(
             method=request.method,
             url=target,
@@ -165,13 +279,16 @@ async def reverse_proxy(request):
     ) as error:
 
         logger.warning(
-            "Upstream connection failed: %s",
-            type(error).__name__
+            "Upstream request failed: %s: %s",
+            type(error).__name__,
+            str(error)
         )
 
         if response is not None and response.prepared:
+
             if request.transport:
                 request.transport.close()
+
             return response
 
         return web.Response(
@@ -186,15 +303,16 @@ async def reverse_proxy(request):
 
 async def startup(app):
 
-    connector = ProxyConnector.from_url(
-        SOCKS_PROXY,
+    connector = EliCloudConnector(
         limit=20,
-        limit_per_host=10
+        limit_per_host=10,
+        family=socket.AF_INET,
+        ssl=TLS_CONTEXT
     )
 
     timeout = aiohttp.ClientTimeout(
         total=None,
-        connect=30,
+        connect=40,
         sock_connect=30,
         sock_read=300
     )
@@ -207,9 +325,12 @@ async def startup(app):
         trust_env=False
     )
 
-    logger.info("Reverse proxy initialized")
+    logger.info("Secure reverse proxy initialized")
     logger.info("Public hostname: %s", PUBLIC_HOST)
-    logger.info("Origin server: %s", ORIGIN_HOST)
+    logger.info("Origin IP: %s", ORIGIN_IP)
+    logger.info("Origin TLS hostname: %s", ORIGIN_HOST)
+    logger.info("TLS certificate verification: enabled")
+    logger.info("aiohttp version: %s", aiohttp.__version__)
 
 
 async def shutdown(app):
@@ -217,16 +338,20 @@ async def shutdown(app):
 
 
 app = web.Application(
-    client_max_size=0
+    client_max_size=0,
+    handler_args={"auto_decompress": False}
 )
 
 app.on_startup.append(startup)
 app.on_cleanup.append(shutdown)
 
 app.router.add_get("/_gateway/health", health)
+app.router.add_get("/_gateway/origin", origin_health)
 app.router.add_route("*", "/{path:.*}", reverse_proxy)
 
+
 if __name__ == "__main__":
+
     logger.info("Listening on port %s", PORT)
 
     web.run_app(
