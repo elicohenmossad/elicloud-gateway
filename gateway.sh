@@ -1,22 +1,23 @@
 #!/bin/sh
 set -eu
 
-# EliCloud Gateway
-# Tailscale userspace networking for Falix
-
 export TS_STATE_DIR="${TS_STATE_DIR:-/home/container/tailscale-state}"
 export TS_HOSTNAME="${TS_HOSTNAME:-elicloud-gateway}"
 export PORT="${PORT:-8080}"
+
+export XDG_CONFIG_HOME="/tmp/caddy-config"
+export XDG_DATA_HOME="/tmp/caddy-data"
 
 TS_SOCKET="/tmp/tailscaled.sock"
 TS_SOCKS5="127.0.0.1:1055"
 
 umask 077
+
 mkdir -p "$TS_STATE_DIR"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 
-echo "[EliCloud] Starting gateway..."
+echo "[EliCloud] Starting Caddy Gateway..."
 
-# Start Tailscale directly without Kubernetes
 tailscaled \
     --tun=userspace-networking \
     --state="$TS_STATE_DIR/tailscaled.state" \
@@ -24,13 +25,15 @@ tailscaled \
     --socks5-server="$TS_SOCKS5" &
 
 TS_PID=$!
-PROXY_PID=""
+CADDY_PID=""
 
 cleanup() {
     echo "[EliCloud] Stopping gateway..."
-    if [ -n "$PROXY_PID" ]; then
-        kill "$PROXY_PID" 2>/dev/null || true
+
+    if [ -n "$CADDY_PID" ]; then
+        kill "$CADDY_PID" 2>/dev/null || true
     fi
+
     kill "$TS_PID" 2>/dev/null || true
 }
 
@@ -42,7 +45,9 @@ echo "[EliCloud] Waiting for Tailscale..."
 COUNT=0
 
 until [ -S "$TS_SOCKET" ]; do
+
     kill -0 "$TS_PID" 2>/dev/null || exit 1
+
     sleep 1
     COUNT=$((COUNT + 1))
 
@@ -52,17 +57,19 @@ until [ -S "$TS_SOCKET" ]; do
     fi
 done
 
-# Authenticate using an environment variable
 echo "[EliCloud] Connecting to tailnet..."
 
 if [ -n "${TS_AUTHKEY:-}" ]; then
+
     tailscale --socket="$TS_SOCKET" up \
         --auth-key="$TS_AUTHKEY" \
         --hostname="$TS_HOSTNAME" \
         --accept-dns=false \
         --accept-routes=false \
         --timeout=60s
+
 else
+
     tailscale --socket="$TS_SOCKET" up \
         --hostname="$TS_HOSTNAME" \
         --accept-dns=false \
@@ -76,19 +83,25 @@ echo "[EliCloud] Tailscale connected."
 
 tailscale --socket="$TS_SOCKET" ip -4
 
-# Reverse proxy configuration
-export SOCKS5_PROXY="socks5://127.0.0.1:1055"
+echo "[EliCloud] Validating Caddy configuration..."
 
-echo "[EliCloud] Starting reverse proxy on port $PORT..."
+caddy validate \
+    --config /opt/gateway/Caddyfile \
+    --adapter caddyfile
 
-python3 /opt/gateway/proxy.py &
+echo "[EliCloud] Starting Caddy on port $PORT..."
 
-PROXY_PID=$!
+caddy run \
+    --config /opt/gateway/Caddyfile \
+    --adapter caddyfile &
 
-# Monitor both services
+CADDY_PID=$!
+
 while kill -0 "$TS_PID" 2>/dev/null &&
-      kill -0 "$PROXY_PID" 2>/dev/null; do
+      kill -0 "$CADDY_PID" 2>/dev/null; do
+
     sleep 2
+
 done
 
 echo "[EliCloud] A gateway service stopped."
