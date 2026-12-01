@@ -1,36 +1,44 @@
 FROM tailscale/tailscale:latest AS tailscale
 
+FROM caddy:2.11.9-alpine AS caddy
+
 FROM alpine:3.23
 
 RUN apk add --no-cache \
     ca-certificates \
     curl \
-    python3 \
-    py3-pip \
     tini
 
-RUN python3 -m venv /opt/venv && \
-    /opt/venv/bin/pip install --no-cache-dir \
-    aiohttp==3.14.5 \
-    aiohttp-socks==0.12.0 && \
-    /opt/venv/bin/pip check
+COPY --from=tailscale \
+    /usr/local/bin/tailscale \
+    /usr/local/bin/tailscale
 
-ENV PATH="/opt/venv/bin:${PATH}"
+COPY --from=tailscale \
+    /usr/local/bin/tailscaled \
+    /usr/local/bin/tailscaled
 
-COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscale
-COPY --from=tailscale /usr/local/bin/tailscaled /usr/local/bin/tailscaled
+COPY --from=caddy \
+    /usr/bin/caddy \
+    /usr/bin/caddy
 
 WORKDIR /opt/gateway
 
 COPY gateway.sh /opt/gateway/gateway.sh
-COPY proxy.py /opt/gateway/proxy.py
+COPY Caddyfile /opt/gateway/Caddyfile
 
 RUN chmod 755 /opt/gateway/gateway.sh
 
 ENV TS_STATE_DIR=/home/container/tailscale-state
 ENV TS_HOSTNAME=elicloud-gateway
 ENV PORT=8080
-ENV PYTHONUNBUFFERED=1
+
+ENV XDG_CONFIG_HOME=/tmp/caddy-config
+ENV XDG_DATA_HOME=/tmp/caddy-data
+
+RUN caddy version && \
+    caddy validate \
+    --config /opt/gateway/Caddyfile \
+    --adapter caddyfile
 
 EXPOSE 8080
 
