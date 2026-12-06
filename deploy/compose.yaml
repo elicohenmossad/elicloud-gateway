@@ -1,0 +1,23 @@
+# EliCloud gateway: one container. Put TS_AUTHKEY in deploy/.env (never commit it).
+services:
+  gateway:
+    image: ghcr.io/elicohenmossad/elicloud-gateway:${GATEWAY_TAG:-latest}
+    container_name: elicloud-gateway
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}          # only needed for the first start
+      TS_HOSTNAME: ${TS_HOSTNAME:-elicloud-gateway-02}
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    volumes:
+      # Tailscale identity. Host dir must be owned by uid 1000.
+      - /data/elicloud-gateway/state:/home/container
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
