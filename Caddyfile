@@ -16,7 +16,8 @@
 		respond `{"service":"EliCloud Caddy Gateway","status":"running"}` 200
 	}
 
-	@elicloud host elicohen.dynv6.net cloud.elicohen.dynv6.net
+	# Third host: Instabox published port for the fallback gateway.
+	@elicloud host elicohen.dynv6.net cloud.elicohen.dynv6.net 8080-agretau4jzh556zbyikcepzgja.instabox.tech
 
 	handle @elicloud {
 		reverse_proxy https://{$ORIGIN_IP:100.113.65.104}:443 {
