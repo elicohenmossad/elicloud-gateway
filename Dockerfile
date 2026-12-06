@@ -3,7 +3,7 @@ FROM tailscale/tailscale:v1.106.3 AS tailscale
 
 FROM caddy:2.11.9-alpine AS caddy
 
-FROM alpine:3.23
+FROM alpine:3.24
 
 RUN apk add --no-cache \
     ca-certificates \
