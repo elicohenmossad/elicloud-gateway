@@ -19,10 +19,12 @@ cap, so it is suitable only as a **fallback**, never the primary path.
   rejoins the tailnet by itself after each resume. Use a non-ephemeral key for this.
 
 ## 1. Tailscale prerequisites (admin console)
-1. ACL tag: add `"tagOwners": {"tag:gateway": ["autogroup:admin"]}`.
-2. Restrict the gateway to the origin only:
-   `{"action":"accept","src":["tag:gateway"],"dst":["100.113.65.104:443"]}`
-3. Settings > Keys > Generate auth key: **Reusable off, Ephemeral off (so the node survives pauses), Pre-approved, Tags = tag:gateway, expiry 1 day.**
+1. The ACL already allows `tag:elicloud-gateway` -> `100.113.65.104:443`. Make sure
+   `tagOwners` lists `tag:elicloud-gateway` (e.g. `["autogroup:admin"]`), or the
+   key page will not offer the tag.
+2. Note the broad `autogroup:member -> *` rule: it covers users and devices, not
+   tagged nodes, so the gateway is limited to the origin by the tag rule above.
+3. Settings > Keys > Generate auth key: **Reusable off, Ephemeral off (so the node survives pauses), Pre-approved, Tags = tag:elicloud-gateway, expiry 1 day.**
 
 ## 2. Install
 ```sh
