@@ -10,7 +10,7 @@ client -> platform edge -> Caddy :8080 -> SOCKS5 127.0.0.1:1055 (tailscaled) -> 
 ## Files
 | File | Purpose |
 |---|---|
-| `Caddyfile` | Host allow-list, proxying, retries, active health check on `/status.php` |
+| `Caddyfile` | Host allow-list, proxying, retries |
 | `gateway.sh` | Starts tailscaled, joins the tailnet, starts Caddy, exits if either dies |
 | `Dockerfile` | Pinned Tailscale/Caddy/Alpine; non-root; `HEALTHCHECK` on `/_gateway/health` |
 | `tests/smoke.sh` | Shell syntax, shellcheck, `caddy validate` |
@@ -46,8 +46,8 @@ Verify: `curl localhost:8080/_gateway/health`, then
 ## Operations
 - Updates: Dependabot opens PRs for the base images and Actions; CI builds and
   validates before publishing `latest` and `:<sha>`. Roll back by deploying a prior `:<sha>`.
-- Origin down: Caddy marks it unhealthy within ~30 s and returns 503 until
-  `/status.php` recovers.
+- Origin down: requests retry for 5 s, then return 502/503. There is no active
+  health check (it flapped over the Tailscale SOCKS hop); monitor `/status.php` externally.
 - Tailscale won't start: check `TS_AUTHKEY` validity/expiry and volume permissions.
 - Known limits: single origin per gateway; HTTP/1.1 only to the origin (h2 over
   the SOCKS hop is untested); `proxy.py` (older Python proxy) was removed – see git history.

@@ -66,5 +66,5 @@ Known-good earlier sha: `63e84e294946a0608f8ac60e8872488cde31b0ad` (pre Dependab
 |---|---|
 | Exits at "Tailscale startup timed out" | state dir ownership (uid 1000), disk space |
 | Exits during `tailscale up` | key expired/used; generate a new one |
-| 503 from gateway | origin unhealthy per `/status.php` check; see `docker logs` |
+| 503 from gateway | origin unreachable through the tunnel; check `tailscale status`/`ping` and `docker logs` |
 | 502/timeouts on large uploads | provider limit upstream (not Caddy); see step 4 |
