@@ -1,5 +1,5 @@
 # Pinned for reproducible builds; Dependabot proposes updates.
-FROM tailscale/tailscale:v1.104.7 AS tailscale
+FROM tailscale/tailscale:v1.106.3 AS tailscale
 
 FROM caddy:2.11.9-alpine AS caddy
 
