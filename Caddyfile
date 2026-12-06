@@ -1,43 +1,73 @@
-
 {
-    admin off
-    auto_https off
+	admin off
+	auto_https off
+
+	servers {
+		# The platform edge in front of this container supplies X-Forwarded-For
+		# from a private address. Tighten to the edge's real range if known.
+		trusted_proxies static private_ranges
+	}
 }
 
 :{$PORT:8080} {
 
-    handle /_gateway/health {
-        header Content-Type application/json
-        respond `{"service":"EliCloud Caddy Gateway","status":"running"}` 200
-    }
+	handle /_gateway/health {
+		header Content-Type application/json
+		respond `{"service":"EliCloud Caddy Gateway","status":"running"}` 200
+	}
 
-    @elicloud host elicohen.dynv6.net cloud.elicohen.dynv6.net
+	@elicloud host elicohen.dynv6.net cloud.elicohen.dynv6.net
 
-    handle @elicloud {
-        reverse_proxy https://{$ORIGIN_IP:100.113.65.104}:443 {
+	handle @elicloud {
+		reverse_proxy https://{$ORIGIN_IP:100.113.65.104}:443 {
 
-            header_up Host {http.request.host}
-            header_up X-Forwarded-Host {http.request.host}
-            header_up X-Forwarded-Proto https
-            header_up X-Forwarded-Port 443
+			header_up Host {http.request.host}
+			header_up X-Forwarded-Host {http.request.host}
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Port 443
 
-            header_up -X-Forwarded-For
-            header_up -X-Real-IP
-            header_up -Forwarded
+			# Caddy appends the client address to X-Forwarded-For itself (and
+			# discards spoofed values from untrusted peers). Nextcloud needs the
+			# gateway's tailnet IP in its trusted_proxies to honour it.
+			header_up X-Real-IP {http.request.remote.host}
+			header_up -Forwarded
 
-            transport http {
-                network_proxy url socks5://127.0.0.1:1055
-                tls_server_name {$ORIGIN_HOST:elicohen.dynv6.net}
-                versions 1.1
-                dial_timeout 30s
-                tls_timeout 30s
-                keepalive 3s
-                max_conns_per_host 20
-            }
-        }
-    }
+			# Retry connection failures briefly instead of failing instantly.
+			lb_try_duration 5s
+			lb_try_interval 250ms
 
-    handle {
-        respond "Invalid gateway hostname" 400
-    }
+			# Mark the origin down quickly when /status.php stops answering.
+			health_uri /status.php
+			health_headers {
+				Host {$ORIGIN_HOST:elicohen.dynv6.net}
+			}
+			health_interval 30s
+			health_timeout 10s
+			health_status 200
+
+			transport http {
+				network_proxy url socks5://127.0.0.1:1055
+				tls_server_name {$ORIGIN_HOST:elicohen.dynv6.net}
+				# HTTP/1.1 kept: h2 through the userspace SOCKS hop is untested.
+				versions 1.1
+				dial_timeout 30s
+				tls_timeout 30s
+				response_header_timeout 5m
+				# Reuse TLS sessions over the tailnet instead of re-handshaking.
+				keepalive 2m
+				keepalive_idle_conns 10
+				keepalive_idle_conns_per_host 10
+				max_conns_per_host 20
+			}
+		}
+	}
+
+	handle {
+		respond "Invalid gateway hostname" 400
+	}
+
+	log {
+		output stdout
+		format console
+	}
 }

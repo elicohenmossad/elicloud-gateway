@@ -1,4 +1,5 @@
-FROM tailscale/tailscale:latest AS tailscale
+# Pinned for reproducible builds; Dependabot proposes updates.
+FROM tailscale/tailscale:v1.104.7 AS tailscale
 
 FROM caddy:2.11.9-alpine AS caddy
 
@@ -7,7 +8,10 @@ FROM alpine:3.23
 RUN apk add --no-cache \
     ca-certificates \
     curl \
-    tini
+    tini \
+ && adduser -D -u 1000 -h /home/container container \
+ && mkdir -p /home/container /tmp/caddy-config /tmp/caddy-data \
+ && chown -R container:container /home/container /tmp/caddy-config /tmp/caddy-data
 
 COPY --from=tailscale \
     /usr/local/bin/tailscale \
@@ -40,6 +44,12 @@ RUN caddy version && \
     --config /opt/gateway/Caddyfile \
     --adapter caddyfile
 
+# Userspace networking needs no privileges; never run as root.
+USER container
+
 EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PORT}/_gateway/health" >/dev/null || exit 1
 
 ENTRYPOINT ["/sbin/tini", "--", "/bin/sh", "/opt/gateway/gateway.sh"]

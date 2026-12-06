@@ -61,12 +61,19 @@ echo "[EliCloud] Connecting to tailnet..."
 
 if [ -n "${TS_AUTHKEY:-}" ]; then
 
+    # Pass the key via a private file so it never appears in process arguments.
+    KEY_FILE="$(mktemp)"
+    printf '%s' "$TS_AUTHKEY" > "$KEY_FILE"
+    unset TS_AUTHKEY
+
     tailscale --socket="$TS_SOCKET" up \
-        --auth-key="$TS_AUTHKEY" \
+        --auth-key="file:$KEY_FILE" \
         --hostname="$TS_HOSTNAME" \
         --accept-dns=false \
         --accept-routes=false \
-        --timeout=60s
+        --timeout=60s || { rm -f "$KEY_FILE"; exit 1; }
+
+    rm -f "$KEY_FILE"
 
 else
 
@@ -76,8 +83,6 @@ else
         --accept-routes=false \
         --timeout=60s
 fi
-
-unset TS_AUTHKEY
 
 echo "[EliCloud] Tailscale connected."
 
