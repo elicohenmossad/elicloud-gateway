@@ -27,6 +27,7 @@ tailscaled \
 TS_PID=$!
 CADDY_PID=""
 
+# shellcheck disable=SC2329 # invoked via trap
 cleanup() {
     echo "[EliCloud] Stopping gateway..."
 
